@@ -914,6 +914,13 @@ class Game {
       if (c.boosting && Math.random() < 0.7) {
         this.particles.add({ x: c.x - fx * c.def.len * 0.55, y: c.y - fy * c.def.len * 0.55, vx: -fx * 10 + rand(-2, 2), vy: -fy * 10 + rand(-2, 2), life: 0.25, max: 0.25, size: 0.6, grow: -1.5, color: Math.random() < 0.5 ? '#7ad7ff' : '#ffffff', add: true });
       }
+      // Abseits der Straße auf Wiesen: Staubfahne hinter den Hinterrädern (Untergrund alle 0,25 s geprüft)
+      if ((c.surfT = (c.surfT || 0) - dt) <= 0) { c.surfT = 0.25; c.onGrass = c.groundKind === 'terrain' && W.isGrass(c.x, c.y); }
+      const spd = Math.abs(vF);
+      if (c.onGrass && spd > 9 && Math.random() < Math.min(0.85, spd / 40)) {
+        const px = -fy, py = fx, sd = Math.random() < 0.5 ? 1 : -1;
+        this.particles.add({ x: c.x - fx * c.def.len * 0.45 + px * sd * c.def.wid * 0.4, y: c.y - fy * c.def.len * 0.45 + py * sd * c.def.wid * 0.4, z: 0.25, vz: 1.4 + Math.random(), vx: -fx * spd * 0.12 + rand(-1.2, 1.2), vy: -fy * spd * 0.12 + rand(-1.2, 1.2), life: 1.1, max: 1.1, size: 0.7, grow: 2.6, color: Math.random() < 0.5 ? '#b9a98a' : '#a8997a', alpha: 0.32, drag: 1.5 });
+      }
       // Reifenspuren
       if (c.drifting || Math.abs(vL) > 4.5 || (c.boosting && Math.random() < 0.3) || (t !== 0 && Math.abs(vF) < 6 && Math.abs(target) > 10)) this.skid(c);
       else c.lastSkid = null;

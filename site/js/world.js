@@ -530,6 +530,18 @@ class World {
     return null;
   }
   inWater(x, y) { return this.waterAt(x, y) !== null; }
+  // Wiese (Grünfläche, aber nicht auf einer Straße)?
+  isGrass(x, y) {
+    let green = false;
+    for (const a of this.areas) if (a.t === 'green' && x >= a.bb[0] && x <= a.bb[2] && y >= a.bb[1] && y <= a.bb[3] && pointInPoly(a.p, x, y)) { green = true; break; }
+    if (!green) return false;
+    const c = this.cell(x, y), rds = c >= 0 && this.hRoad ? this.hRoad[c] : null;
+    if (rds) for (const sg of rds) {
+      const t = clampW(((x - sg.ax) * sg.dx + (y - sg.ay) * sg.dy) / sg.l2, 0, 1);
+      if (Math.hypot(x - sg.ax - sg.dx * t, y - sg.ay - sg.dy * t) < sg.hw + 1.5) return false;
+    }
+    return true;
+  }
 
   // ---------------- Gelände, Brücken, Tunnel ----------------
   rawTerrain(x, y) {
@@ -1222,6 +1234,14 @@ class World {
         const h = hash32(rs + 500 + i);
         const x = x0 + (h % 1000) / 1000 * TILE, y = y0 + ((h >>> 10) % 1000) / 1000 * TILE;
         if (this.inWater(x, y)) { g.beginPath(); g.moveTo(x - 1.2, y); g.quadraticCurveTo(x, y - 0.6, x + 1.2, y); g.stroke(); }
+      }
+    }
+    // 3D: weiche Kontaktschatten (Umgebungsverdeckung) am Fuß der Häuser – Wände stehen sichtbar auf dem Boden
+    if (opts.flat3d) {
+      g.lineJoin = 'round';
+      for (const [lw, al] of [[6.5, 0.07], [4, 0.09], [2.2, 0.11]]) {
+        g.strokeStyle = `rgba(18,16,14,${al})`; g.lineWidth = lw;
+        for (const b of this.buildings) { if (!vis(b.bb)) continue; path(b.p, true); g.stroke(); }
       }
     }
     // Schatten der Gebäude (Sonne von links oben) – in 3D macht das die Grafikkarte

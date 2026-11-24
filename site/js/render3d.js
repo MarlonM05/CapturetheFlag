@@ -84,6 +84,35 @@ class Renderer3D {
       this.sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
       this.sky.renderOrder = -10; this.scene.add(this.sky);
     }
+    // Wolkenschicht: flache Kuppel mit weichen Haufenwolken, zum Horizont hin ausgeblendet, zieht langsam
+    {
+      const C = 1024, cv = document.createElement('canvas'); cv.width = cv.height = C;
+      const g = cv.getContext('2d');
+      let sd = 1337; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+      const blob = (x, y, r, a) => {
+        for (const ox of [-C, 0, C]) for (const oy of [-C, 0, C]) {
+          const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+          gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(0.55, `rgba(250,252,255,${a * 0.55})`); gr.addColorStop(1, 'rgba(240,245,252,0)');
+          g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+        }
+      };
+      for (let i = 0; i < 26; i++) {
+        const cx = rnd() * C, cy = rnd() * C, n = 5 + Math.floor(rnd() * 8), sz = 40 + rnd() * 60;
+        for (let k = 0; k < n; k++) blob(cx + (rnd() - 0.5) * sz * 2.6, cy + (rnd() - 0.5) * sz * 1.2, sz * (0.5 + rnd() * 0.7), 0.32 + rnd() * 0.3);
+      }
+      const ct = new THREE.CanvasTexture(cv); ct.wrapS = ct.wrapT = THREE.RepeatWrapping;
+      const R = 1300, geo = new THREE.SphereGeometry(R, 48, 12, 0, Math.PI * 2, 0, 1.42), pos = geo.attributes.position, uv = geo.attributes.uv, col = [];
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i), el = y / R;
+        uv.setXY(i, x / R * 1.6, z / R * 1.6);
+        col.push(1, 1, 1, Math.min(1, Math.max(0, (el - 0.06) / 0.3)) * 0.92);
+      }
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+      this.clouds = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: ct, vertexColors: true, transparent: true, depthWrite: false, fog: false, side: THREE.BackSide }));
+      this.clouds.renderOrder = -9; this.scene.add(this.clouds);
+      this.disposables = this.disposables || [];
+      this._cloudDisp = [geo, this.clouds.material, ct];
+    }
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.5, 1800);
     this.pitch = 1.1;    // ~63° von oben – weniger Verdeckung durch Häuser
     this.camDist = 125;
@@ -91,7 +120,7 @@ class Renderer3D {
     this.tmpV = new THREE.Vector3();
     this.dummy = new THREE.Object3D();
     this.disposables = [];
-    this.disposables.push(this.sky.geometry, this.sky.material);
+    this.disposables.push(this.sky.geometry, this.sky.material, ...(this._cloudDisp || []));
     this.buildEnv();
     this.buildLights();
     this.buildGround();
@@ -174,11 +203,11 @@ class Renderer3D {
   // ---------------- Licht ----------------
   buildLights() {
     const s = this.scene;
-    s.add(new THREE.HemisphereLight('#f4f8ff', '#9c9686', 0.68));
-    const fill = new THREE.DirectionalLight('#bfd8f8', 0.22);
+    s.add(this.hemi = new THREE.HemisphereLight('#d6e6ff', '#8f8270', 0.5));   // weniger flaches Umgebungslicht -> mehr Tiefe
+    const fill = new THREE.DirectionalLight('#bfd8f8', 0.16);
     fill.position.set(70, 90, -60);
     s.add(fill);
-    const sun = this.sun = new THREE.DirectionalLight('#fff4e0', 0.98);
+    const sun = this.sun = new THREE.DirectionalLight('#ffeccc', 1.32);   // warme Nachmittagssonne
     sun.castShadow = true;
     const mobile = ('ontouchstart' in window && navigator.maxTouchPoints > 0) || Math.min(screen.width, screen.height) < 600;
     sun.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
@@ -229,7 +258,9 @@ class Renderer3D {
       g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       g.setIndex(idx);
       g.computeVertexNormals();
-      const m = new THREE.Mesh(g, this.mat({ map: tex }));
+      const gm = this.mat({ map: tex });
+      this.groundDetailMat(gm);
+      const m = new THREE.Mesh(g, gm);
       m.receiveShadow = true; m.castShadow = true;
       this.scene.add(m);
     }
@@ -252,6 +283,84 @@ class Renderer3D {
       m.receiveShadow = true;
       this.scene.add(m);
     }
+  }
+  // Bodendetail in Weltkoordinaten: die Bodenkacheln haben nur ~2,4 px/m. Ein fein gekacheltes Detailmuster
+  // (Kopfsteinpflaster / Grashalme / Asphaltkorn, je nach Grundfarbe) plus großflächige Helligkeitsflecken
+  // machen Plätze, Wiesen und Gehwege aus der Nähe scharf und weniger gleichförmig.
+  groundDetailTex() {
+    if (this._gDet) return this._gDet;
+    const N = 512, c = document.createElement('canvas'); c.width = c.height = N;
+    const g = c.getContext('2d'), img = g.createImageData(N, N), d = img.data;
+    const h2 = (a, b) => { let h = (a * 374761393 + b * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+    const RH = 26;   // Pflasterreihe ~15 cm
+    for (let y = 0; y < N; y++) {
+      const row = Math.floor(y / RH), fy = y - row * RH;
+      for (let x = 0; x < N; x++) {
+        // R: Kopfsteinpflaster (versetzte Reihen, unregelmäßige Steinbreite, dunkle Fugen, gewölbte Steine)
+        const off = (row % 2) * 15, xx = (x + off) % N;
+        const col = Math.floor(xx / 30), fx = xx - col * 30;
+        const e = Math.min(fx, 29 - fx, fy, RH - 1 - fy);
+        const stone = 0.62 + 0.3 * h2(col, row);
+        const dome = Math.min(1, e / 4);
+        const R = e < 1.5 ? 0.22 : stone * (0.78 + 0.22 * dome);
+        // G: Grashalme (feines, gerichtetes Rauschen)
+        const Gv = 0.35 + 0.5 * h2(x, y >> 2) * 0.6 + 0.4 * h2(x >> 1, y);
+        // B: Asphaltkorn mit einzelnen hellen Steinchen
+        const r3 = h2(x + 7, y + 3);
+        const B = r3 > 0.985 ? 0.95 : 0.42 + 0.22 * h2(x >> 1, y >> 1) + 0.1 * r3;
+        const i = (y * N + x) * 4;
+        d[i] = Math.min(255, R * 255); d[i + 1] = Math.min(255, Gv * 255); d[i + 2] = Math.min(255, B * 255); d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    const dTex = this.track(new THREE.CanvasTexture(c));
+    dTex.wrapS = dTex.wrapT = THREE.RepeatWrapping; dTex.anisotropy = this.gl.capabilities.getMaxAnisotropy();
+    // großflächige, kachelbare Wertrauschen-Flecken
+    const M = 128, mc = document.createElement('canvas'); mc.width = mc.height = M;
+    const mg = mc.getContext('2d'), mi = mg.createImageData(M, M), md = mi.data;
+    const cell = 16, n = M / cell, sm = t => t * t * (3 - 2 * t);
+    for (let y = 0; y < M; y++) for (let x = 0; x < M; x++) {
+      let v = 0, amp = 0.6, cs = cell, tot = 0;
+      for (let o = 0; o < 3; o++) {
+        const nn = M / cs, gx = x / cs, gy = y / cs, x0 = Math.floor(gx), y0 = Math.floor(gy), tx = sm(gx - x0), ty = sm(gy - y0);
+        const q = (a, b) => h2(((a % nn) + nn) % nn + o * 101, ((b % nn) + nn) % nn + o * 57);
+        const a = q(x0, y0) + (q(x0 + 1, y0) - q(x0, y0)) * tx, b = q(x0, y0 + 1) + (q(x0 + 1, y0 + 1) - q(x0, y0 + 1)) * tx;
+        v += (a + (b - a) * ty) * amp; tot += amp; amp *= 0.5; cs /= 2;
+      }
+      const k = (y * M + x) * 4, val = v / tot * 255; md[k] = md[k + 1] = md[k + 2] = val; md[k + 3] = 255;
+    }
+    mg.putImageData(mi, 0, 0);
+    const mTex = this.track(new THREE.CanvasTexture(mc));
+    mTex.wrapS = mTex.wrapT = THREE.RepeatWrapping;
+    return (this._gDet = { dTex, mTex });
+  }
+  groundDetailMat(m) {
+    // schwache Handy-GPUs: ohne Detailmuster (spart pro Bodenpixel zwei Texturzugriffe)
+    if (('ontouchstart' in window && navigator.maxTouchPoints > 0) || Math.min(screen.width, screen.height) < 600) return;
+    const { dTex, mTex } = this.groundDetailTex();
+    m.customProgramCacheKey = () => 'groundDetail';
+    m.onBeforeCompile = sh => {
+      sh.uniforms.dTex = { value: dTex }; sh.uniforms.mTex = { value: mTex };
+      sh.vertexShader = 'varying vec3 vDW;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vDW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      sh.fragmentShader = 'uniform sampler2D dTex; uniform sampler2D mTex; varying vec3 vDW;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+        {
+          vec3 c0 = diffuseColor.rgb;
+          float lum = dot(c0, vec3(0.299, 0.587, 0.114));
+          float grassW = clamp((c0.g - max(c0.r, c0.b)) * 10.0 - 0.1, 0.0, 1.0);
+          float stoneW = (1.0 - grassW) * smoothstep(0.42, 0.54, lum);
+          float asphW = (1.0 - grassW) * (1.0 - stoneW);
+          vec3 dd = texture2D(dTex, vDW.xz / 3.2).rgb;
+          float mac = texture2D(mTex, vDW.xz / 97.0).r;
+          float det = grassW * (0.62 + 0.75 * dd.g) + stoneW * (0.5 + 0.62 * dd.r) + asphW * (0.78 + 0.42 * dd.b);
+          float fd = clamp((length(vDW - cameraPosition) - 25.0) / 160.0, 0.0, 1.0);
+          det = mix(det, 1.0, fd * 0.7);
+          det *= 0.86 + 0.28 * mac;
+          diffuseColor.rgb *= det;
+          diffuseColor.rgb *= mix(vec3(1.0), vec3(0.88, 0.9, 0.78), grassW);   // natürlicheres, weniger grelles Wiesengrün
+          // Wiesen: trockenere, gelblichere Flecken
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.12, 1.04, 0.78), grassW * smoothstep(0.55, 0.8, mac) * 0.8);
+        }`);
+    };
   }
   polyGeo(p, y, uvScale) {
     const pts = [];
@@ -1413,25 +1522,50 @@ class Renderer3D {
     const T = this.game.world.trees, Wt = this.game.world;
     if (!T.length) return;
     const trunk = new THREE.InstancedMesh(this.track(new THREE.CylinderGeometry(0.22, 0.32, 1, 6)), this.mat({ color: '#5b4630' }), T.length);
-    const cg = this.track(new THREE.IcosahedronGeometry(1, 2)), cp = cg.attributes.position;
-    for (let i = 0; i < cp.count; i++) { const x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i), f = 1 + 0.12 * Math.sin(x * 5.1 + y * 3.7) * Math.cos(z * 4.3); cp.setXYZ(i, x * f, y * f, z * f); }
-    cg.computeVertexNormals();
-    const crown = new THREE.InstancedMesh(cg, this.mat({ color: '#ffffff' }), T.length);
-    const crown2 = new THREE.InstancedMesh(cg, this.mat({ color: '#ffffff' }), T.length);
-    const shades = ['#3d6f2f', '#4f8436', '#35652c'];
+    // Laubkrone aus mehreren Blätterbüscheln (statt einer glatten Kugel): jedes Büschel unregelmäßig ausgebeult,
+    // Eigenschatten über Vertexfarben (unten und innen dunkler), Blatt-Textur für feine Struktur
+    const lumps = [[0, 0, 0, 0.78], [0.5, -0.12, 0.2, 0.58], [-0.42, -0.08, 0.36, 0.56], [-0.18, -0.1, -0.52, 0.58], [0.34, 0.02, -0.4, 0.55], [0.06, 0.48, 0.04, 0.55], [-0.3, 0.3, -0.05, 0.45], [0.28, 0.32, 0.28, 0.44]];
+    const P = [], N = [], C = [], U = [];
+    lumps.forEach(([lx, ly, lz, lr], li) => {
+      const g0 = new THREE.IcosahedronGeometry(1, 3), pp = g0.attributes.position;
+      for (let k = 0; k < pp.count; k++) {
+        const ux = pp.getX(k), uy = pp.getY(k), uz = pp.getZ(k);
+        const f = 1 + 0.13 * Math.sin(ux * 7.3 + li * 1.7) * Math.cos(uz * 6.1 - uy * 4.2) + 0.06 * Math.sin(uy * 11 + ux * 9);
+        const x = lx + ux * lr * f, y = ly + uy * lr * f, z = lz + uz * lr * f;
+        // weiche Kugelnormale je Büschel (die Grundform ist nicht indiziert -> berechnete Normalen wären facettiert)
+        P.push(x, y, z); N.push(ux, uy, uz);
+        const out = Math.min(1, Math.hypot(x, y * 0.8, z) / 1.05);
+        const ao = 0.42 + 0.38 * Math.min(1, Math.max(0, (y + 0.75) / 1.5)) + 0.25 * out;
+        C.push(ao, ao, ao * 0.96);
+        U.push(Math.atan2(z, x) / Math.PI * 2.5, y * 1.6);
+      }
+      g0.dispose();
+    });
+    const cg = this.track(new THREE.BufferGeometry());
+    cg.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    cg.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    cg.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    cg.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
+    const leaf = this.canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#c8c8c8'; g.fillRect(0, 0, w, h);
+      for (let k = 0; k < 2600; k++) {
+        const x = Math.random() * w, y = Math.random() * h, r = 2 + Math.random() * 5, v = 120 + Math.random() * 135;
+        g.fillStyle = `rgb(${v},${v},${Math.max(0, v - 10)})`;
+        g.beginPath(); g.ellipse(x, y, r, r * 0.55, Math.random() * Math.PI, 0, Math.PI * 2); g.fill();
+      }
+    });
+    const crown = new THREE.InstancedMesh(cg, this.mat({ map: leaf, vertexColors: true }), T.length);
+    const shades = ['#4a7a34', '#5a8a3c', '#3f6c31', '#6b8f3f'];
     const d = this.dummy;
     T.forEach((t, i) => {
       const gz = Wt.terrain(t.x, t.y);
       d.position.set(t.x, gz + t.h * 0.3, t.y); d.rotation.set(0, 0, 0); d.scale.set(1, t.h * 0.6, 1); d.updateMatrix();
       trunk.setMatrixAt(i, d.matrix);
-      d.position.set(t.x, gz + t.h * 0.68, t.y); d.rotation.set(0, i, 0); d.scale.set(t.r, t.r * 1.15, t.r); d.updateMatrix();
+      d.position.set(t.x, gz + t.h * 0.7, t.y); d.rotation.set(0, i * 2.39, 0); d.scale.set(t.r * 1.05, t.r * 1.12, t.r * 1.05); d.updateMatrix();
       crown.setMatrixAt(i, d.matrix);
-      crown.setColorAt(i, R3.col(shades[t.hue]));
-      d.position.set(t.x + Math.cos(i) * t.r * 0.45, gz + t.h * 0.82, t.y + Math.sin(i) * t.r * 0.45); d.scale.set(t.r * 0.68, t.r * 0.72, t.r * 0.68); d.updateMatrix();
-      crown2.setMatrixAt(i, d.matrix);
-      crown2.setColorAt(i, R3.col(shades[(t.hue + 1) % 3]).clone().multiplyScalar(1.08));
+      crown.setColorAt(i, R3.col(shades[(t.hue + (i % 2)) % shades.length]));
     });
-    for (const m of [trunk, crown, crown2]) { m.castShadow = true; m.receiveShadow = true; this.scene.add(m); }
+    for (const m of [trunk, crown]) { m.castShadow = true; m.receiveShadow = true; this.scene.add(m); }
   }
 
   // ---------------- Rampen, Basen, Kisten ----------------
@@ -1831,7 +1965,17 @@ class Renderer3D {
       else if (under !== null) need = Math.min(need, under - 0.6);
       this.camH = this.camH == null ? need : this.camH + (need - this.camH) * Math.min(1, (dt || 0.016) * (need > this.camH ? 6 : 2.5));
       if (tunCap !== null && this.camH > tunCap) this.camH = tunCap;   // im Tunnel nie über der Decke
-      cam.position.set(cx - fx * bk, this.camH, cy - fy * bk);
+      // dicht neben einer Hauswand: seitlich von der Wand wegrücken, statt in die Fassade zu schneiden
+      let latWant = 0;
+      {
+        const px0 = cx - fx * bk, py0 = cy - fy * bk, nx = -fy, ny = fx;
+        const hitAt = o => { const b = Wd.buildingAt(px0 + nx * o, py0 + ny * o); return b && b.top > this.camH - 0.5; };
+        const near = sg => (hitAt(0.8 * sg) ? 2.6 : hitAt(1.6 * sg) ? 1.8 : hitAt(2.6 * sg) ? 0.9 : 0);
+        const l = near(1), r = near(-1);
+        if (l > r) latWant = -(l - r); else if (r > l) latWant = r - l;
+      }
+      this.camLat = (this.camLat || 0) + (latWant - (this.camLat || 0)) * Math.min(1, (dt || 0.016) * 5);
+      cam.position.set(cx - fx * bk - fy * this.camLat, this.camH, cy - fy * bk + fx * this.camLat);
       // Blickrichtung: Grundneigung aufs Auto + Maus-Neigung, bis fast senkrecht nach oben
       const basePitch = Math.atan2(cz + 1.4 - this.camH, bk + 10);
       cam.rotation.order = 'YXZ';
@@ -1839,7 +1983,7 @@ class Renderer3D {
       if (cam.fov !== 68) { cam.fov = 68; cam.updateProjectionMatrix(); this.updatePointScale(); }
       cam.updateMatrixWorld();
       const ax = cx + fx * 45, ay = cy + fy * 45;
-      this.sun.position.set(ax - 85, cz + 150, ay + 55);
+      this.sun.position.set(ax - 112, cz + 118, ay + 74);   // ~42° hoch: längere, sichtbare Schatten
       this.sun.target.position.set(ax, cz, ay);
       this.sun.target.updateMatrixWorld();
       return;
@@ -1851,7 +1995,7 @@ class Renderer3D {
     cam.position.set(cx, cz + d * Math.sin(this.pitch), cy + d * Math.cos(this.pitch));
     cam.lookAt(cx, cz, cy);
     cam.updateMatrixWorld();
-    this.sun.position.set(cx - 85, cz + 150, cy + 55);
+    this.sun.position.set(cx - 112, cz + 118, cy + 74);
     this.sun.target.position.set(cx, cz, cy);
     this.sun.target.updateMatrixWorld();
   }
@@ -1986,10 +2130,25 @@ class Renderer3D {
       }
       m.roll = angNorm(m.roll || 0);
       m.roll += angNorm(roll - m.roll) * (air ? 0.35 : 0.25);
-      m.spin.rotation.order = 'XZY'; m.spin.rotation.z = m.pitch; m.spin.rotation.x = m.roll;
+      // Federung: Karosserie nickt beim Beschleunigen/Bremsen und neigt sich in Kurven nach außen (Feder-Dämpfer)
+      const vfw = c.vx * ca + c.vy * sa;
+      {
+        const dtc = Math.max(1 / 240, Math.min(0.05, dt || 0.016));
+        let tP = 0, tR = 0;
+        if (m.pv && !air) {
+          const aF = (vfw - m.pv.f) / dtc, yr = angNorm(c.a - m.pv.a) / dtc;
+          tP = clamp(aF * 0.0042, -0.075, 0.06);
+          tR = -clamp(vfw * yr * 0.0055, -0.085, 0.085);
+        }
+        m.pv = { f: vfw, a: c.a };
+        m.sP = m.sP || 0; m.sR = m.sR || 0; m.sPV = m.sPV || 0; m.sRV = m.sRV || 0;
+        m.sPV += ((tP - m.sP) * 110 - m.sPV * 12) * dtc; m.sP += m.sPV * dtc;
+        m.sRV += ((tR - m.sR) * 90 - m.sRV * 11) * dtc; m.sR += m.sRV * dtc;
+        m.sP = clamp(m.sP, -0.1, 0.1); m.sR = clamp(m.sR, -0.12, 0.12);
+      }
+      m.spin.rotation.order = 'XZY'; m.spin.rotation.z = m.pitch + m.sP; m.spin.rotation.x = m.roll + m.sR;
       m.turret.rotation.y = -(c.turret - c.a); m.turret.rotation.z = c.tpitch || 0;
       // Räder drehen (auf eigenem spin-Pivot) und vorne in die echte Lenkrichtung einlenken
-      const vfw = c.vx * ca + c.vy * sa;
       for (const w of m.wheels) {
         (w.spin || w.g).rotation.z -= vfw * dt / w.r;
         if (w.front) w.g.rotation.y = -(c.steerS || 0) * 0.45;
@@ -2061,6 +2220,7 @@ class Renderer3D {
     this.fillParticles(this.pNormal, false);
     this.fillParticles(this.pAdd, true);
     if (this.sky) { this.sky.position.copy(this.camera.position); this.sky.updateMatrixWorld(); }
+    if (this.clouds) { this.clouds.position.copy(this.camera.position); this.clouds.updateMatrixWorld(); this.clouds.material.map.offset.x = (performance.now() / 1000) * 0.0016; }
     this.gl.render(this.scene, this.camera);
   }
   fillParticles(pts, add) {
