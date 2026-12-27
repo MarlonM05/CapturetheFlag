@@ -1,4 +1,5 @@
 :root {
+  --sa-l: env(safe-area-inset-left, 0px); --sa-r: env(safe-area-inset-right, 0px); --sa-t: env(safe-area-inset-top, 0px); --sa-b: env(safe-area-inset-bottom, 0px);
   --bg: #14161c;
   --panel: rgba(22, 25, 33, 0.94);
   --line: rgba(255, 255, 255, 0.1);
@@ -195,3 +196,8 @@ kbd { display: inline-block; background: #333a48; border: 1px solid #4a5263; bor
 .lo-b { display: grid; grid-template-columns: 58px 1fr; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); }
 .lo-b i { height: 5px; background: rgba(255, 255, 255, 0.1); border-radius: 3px; overflow: hidden; }
 .lo-b b { display: block; height: 100%; background: linear-gradient(90deg, #f0a91d, #ffd651); }
+
+/* Pause-Menü & Rekorde */
+.pause-opts { display: flex; gap: 18px; justify-content: center; margin-top: 12px; }
+.end-record { color: #ffe66d; font-weight: 800; text-align: center; margin: 4px 0 8px; }
+.end-record:empty { display: none; }

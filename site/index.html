@@ -180,7 +180,7 @@
         </div>
         <div class="help-box">
           <h3>📱 Handy & Tablet</h3>
-          <p>Linke Bildschirmhälfte: Daumen ziehen = in diese Richtung fahren. Rechte Hälfte: ziehen = zielen und feuern (ohne Ziehen zielt die Zielhilfe automatisch). Knöpfe für Sprung, Turbo und Mine.</p>
+          <p>Linke Bildschirmhälfte: Daumen ziehen = in diese Richtung fahren. Rechte Hälfte: ziehen = zielen und feuern (ohne Ziehen zielt die Zielhilfe automatisch). Knöpfe für Sprung, Turbo, Mine und Drift. Oben rechts: <b>II</b> = Pause, <b>🏆</b> = Punktetafel, <b>🎥</b> = Kamera. Quer gehalten siehst du mehr.</p>
         </div>
         <div class="help-box">
           <h3>🌐 Online</h3>
@@ -201,6 +201,10 @@
       <button class="btn big primary" id="btn-resume">Weiter</button>
       <button class="btn big" id="btn-restart">Neu starten</button>
       <button class="btn big" id="btn-quit">Aufgeben (zum Menü)</button>
+      <div class="pause-opts">
+        <label class="chk"><input type="checkbox" id="pause-sound"> Sound</label>
+        <label class="chk"><input type="checkbox" id="pause-autofire"> Auto-Feuer</label>
+      </div>
     </div>
   </section>
 
@@ -210,6 +214,7 @@
       <h2 id="end-title"></h2>
       <div id="end-score" class="end-score"></div>
       <div id="end-stats" class="end-stats"></div>
+      <div id="end-record" class="end-record"></div>
       <div id="end-coins" class="end-coins"></div>
       <div class="end-buttons">
         <button class="btn big primary" id="btn-again">Nochmal</button>
