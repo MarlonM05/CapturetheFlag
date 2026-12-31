@@ -11,8 +11,8 @@ const DEFAULT_SAVE = {
   up: {},
   car: 'flitzer',
   driver: 'marlon',
-  settings: { sound: true, autoAim: true, autoFire: false, gfx3d: true, cam: 'chase', gameMode: 'ctf', size: 4, diff: 1, caps: 3, time: 480, map: 'ravensburg', bots: true },
-  stats: { games: 0, wins: 0, kills: 0, caps: 0 },
+  settings: { sound: true, autoAim: true, autoFire: false, gfx3d: true, cam: 'chase', gameMode: 'ctf', size: 4, diff: 1, caps: 3, time: 480, map: 'schussental', bots: true },
+  stats: { games: 0, wins: 0, kills: 0, caps: 0, bestKills: 0, streak: 0, bestStreak: 0 },
 };
 let save = loadSave();
 function loadSave() {
@@ -26,6 +26,8 @@ function loadSave() {
 }
 // alle Fahrzeugklassen sind frei wählbar
 for (const c of CARS) save.owned[c.id] = true;
+// ältere Speicherstände kennen Karten, die es nicht mehr gibt
+if (!MAPS.some(m => m.id === save.settings.map)) save.settings.map = MAPS[0].id;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const cleanName = s => String(s || '').replace(/[<>"'`\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16);
 function avatarHtml(id, name, cls = '') {
@@ -72,7 +74,7 @@ function stopDemo() { if (demo) { demo.destroy(); demo = null; } Sound.quiet = f
 // ---------------- Hauptmenü ----------------
 function renderMenu() {
   const car = CARS.find(c => c.id === save.car) || CARS[0];
-  $('#me-card').innerHTML = `${avatarHtml(save.driver, myName())}<div class="me-mid"><input id="nick" maxlength="16" placeholder="Dein Name" value="${esc(save.name)}" autocomplete="off" spellcheck="false"><div class="sub">${esc(car.name)} · ${save.stats.wins} Siege · ${save.stats.kills} Abschüsse</div></div><div class="coins">💰 ${fmt(save.coins)}</div>`;
+  $('#me-card').innerHTML = `${avatarHtml(save.driver, myName())}<div class="me-mid"><input id="nick" maxlength="16" placeholder="Dein Name" value="${esc(save.name)}" autocomplete="off" spellcheck="false"><div class="sub">${esc(car.name)} · ${save.stats.wins} ${save.stats.wins === 1 ? 'Sieg' : 'Siege'} · ${save.stats.kills} Abschüsse${save.stats.bestKills ? ` · Rekord ${save.stats.bestKills}` : ''}${save.stats.streak > 1 ? ` · 🔥 ${save.stats.streak} in Folge` : ''}</div></div><div class="coins">💰 ${fmt(save.coins)}</div>`;
   const nick = $('#nick');
   nick.addEventListener('keydown', e => e.stopPropagation());
   nick.addEventListener('input', () => { save.name = cleanName(nick.value); writeSave(); });
@@ -149,14 +151,15 @@ function renderSetup() {
 function renderLoadout(el, sel, onPick) {
   if (!el) return;
   el.innerHTML = '';
-  const bars = [['speed', 'Tempo', 42], ['hp', 'Schutz', 520], ['dps', 'Feuerkraft', 80], ['jump', 'Sprung', 13]];
+  // [Wert, Name, Balken leer, Balken voll] – so gewählt, dass man die Unterschiede zwischen den Klassen sieht
+  const bars = [['speed', 'Tempo', 15, 42], ['hp', 'Schutz', 0, 640], ['dps', 'Feuerkraft', 10, 125], ['jump', 'Sprung', 7, 24]];
   for (const car of CARS) {
     const st = carStats(car, save.up[car.id] || {});
     const val = k => k === 'dps' ? carDps(car, st) : st[k];
     const d = document.createElement('div');
     d.className = 'lo-card' + (car.id === sel ? ' sel' : '');
     d.innerHTML = `<div class="lo-n">${esc(car.name)}</div><div class="lo-r">${esc(car.role)} · ${esc(WEAPONS[car.weapon].name)}</div>` +
-      bars.map(([k, n, mx]) => `<div class="lo-b"><span>${n}</span><i><b style="width:${Math.round(clamp(val(k) / mx, 0.05, 1) * 100)}%"></b></i></div>`).join('');
+      bars.map(([k, n, lo, mx]) => `<div class="lo-b"><span>${n}</span><i><b style="width:${Math.round(clamp((val(k) - lo) / (mx - lo), 0.05, 1) * 100)}%"></b></i></div>`).join('');
     d.onclick = () => onPick(car.id);
     el.appendChild(d);
   }
@@ -167,6 +170,7 @@ function startMatch(opts) {
   show(null);
   Sound.init();
   lastOpts = opts;
+  Input.touch.used = false; Input.touch.board = false;
   game = new Game(canvas, opts);
   game.onEnd = res => endMatch(res);
   $('#btn-again').classList.toggle('hidden', opts.mode === 'host' || opts.mode === 'client');
@@ -191,7 +195,12 @@ function endMatch(res) {
   save.coins += game.earned;
   save.stats.games++; if (res === 'win') save.stats.wins++;
   save.stats.kills += p.kills; save.stats.caps += p.caps;
+  const records = [];
+  if (p.kills > (save.stats.bestKills || 0)) { if (save.stats.games > 1) records.push(`${p.kills} Abschüsse in einem Match`); save.stats.bestKills = p.kills; }
+  save.stats.streak = res === 'win' ? (save.stats.streak || 0) + 1 : res === 'draw' ? (save.stats.streak || 0) : 0;
+  if (save.stats.streak > (save.stats.bestStreak || 0)) { if (save.stats.streak > 1) records.push(`${save.stats.streak} Siege in Folge`); save.stats.bestStreak = save.stats.streak; }
   writeSave();
+  $('#end-record').textContent = records.length ? '🏅 Neuer Rekord: ' + records.join(' · ') : '';
   const t = { win: '🏆 SIEG!', lose: '💀 NIEDERLAGE', draw: '🤝 UNENTSCHIEDEN' }[res];
   $('#end-title').textContent = t;
   $('#end-title').style.color = res === 'win' ? '#7dff8a' : res === 'lose' ? '#ff8c7f' : '#fff';
@@ -338,6 +347,11 @@ $('#opt-aim').onchange = e => { save.settings.autoAim = e.target.checked; writeS
 if ($('#opt-autofire')) $('#opt-autofire').onchange = e => { save.settings.autoFire = e.target.checked; writeSave(); };
 $('#opt-3d').onchange = e => { save.settings.gfx3d = e.target.checked; writeSave(); stopDemo(); startDemo(); };
 
+function setSound(on) { save.settings.sound = on; Sound.setMuted(!on); writeSave(); }
+function setAutoFire(on) { save.settings.autoFire = on; if (game && !game.demo) game.opts.autoFire = on; if ($('#opt-autofire')) $('#opt-autofire').checked = on; writeSave(); }
+$('#pause-sound').onchange = e => setSound(e.target.checked);
+$('#pause-autofire').onchange = e => setAutoFire(e.target.checked);
+
 function togglePause(v) {
   if (!game || game.state === 'over') return;
   if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
@@ -345,11 +359,13 @@ function togglePause(v) {
   if (game.mode !== 'local') {
     // online wird nicht angehalten – nur das Menü einblenden
     const open = v === undefined ? el.classList.contains('hidden') : v;
+    $('#pause-sound').checked = save.settings.sound; $('#pause-autofire').checked = !!save.settings.autoFire;
     el.classList.toggle('hidden', !open);
     $('#scr-pause h2').textContent = open ? 'Menü (Spiel läuft weiter)' : 'Pause';
     return;
   }
   game.paused = v === undefined ? !game.paused : v;
+  $('#pause-sound').checked = save.settings.sound; $('#pause-autofire').checked = !!save.settings.autoFire;
   $('#scr-pause h2').textContent = 'Pause';
   el.classList.toggle('hidden', !game.paused);
   if (game.paused) Sound.engineStop();
